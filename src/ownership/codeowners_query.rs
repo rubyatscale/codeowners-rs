@@ -13,10 +13,18 @@ pub(crate) fn teams_for_files_from_codeowners(
 ) -> Result<HashMap<String, Option<Team>>, String> {
     let relative_file_paths: Vec<PathBuf> = file_paths
         .iter()
-        .map(Path::new)
-        .map(|path| {
-            crate::path_utils::project_relative_path(project_root, path)
-                .unwrap_or_else(|| crate::path_utils::unplaced_path(project_root, path).to_path_buf())
+        .map(|given| {
+            let path = Path::new(given);
+            match crate::path_utils::project_relative_path(project_root, path) {
+                Some(mut relative) => {
+                    // Cleaning drops a trailing slash, and a directory's `/dir/**/**` line matches `/dir/` but not `/dir`.
+                    if given.ends_with(std::path::is_separator) {
+                        relative.as_mut_os_string().push("/");
+                    }
+                    relative
+                }
+                None => crate::path_utils::unplaced_path(project_root, path).to_path_buf(),
+            }
         })
         .collect();
 

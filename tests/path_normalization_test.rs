@@ -172,6 +172,34 @@ fn test_teams_for_files_from_codeowners_looks_up_a_path_that_leaves_the_project_
     Ok(())
 }
 
+#[test]
+fn test_teams_for_files_from_codeowners_keeps_a_trailing_slash_in_every_form_of_a_path() -> Result<(), Box<dyn Error>> {
+    let project = project("**/*.rb")?;
+    fs::create_dir_all(project.path().join("app/legacy"))?;
+    fs::write(project.path().join("app/legacy/.codeowner"), "Valid\n")?;
+    git_add_all_files(project.path());
+    codeowners(project.path(), &["generate"])?.success();
+    let run_config = common::build_run_config(project.path(), ".github/CODEOWNERS");
+    let with_slash = [
+        "app/legacy/".to_string(),
+        "./app/legacy/".to_string(),
+        "app//legacy//".to_string(),
+        run_config.project_root.join("app/legacy/").to_string_lossy().into_owned(),
+    ];
+    let without_slash = "app/legacy".to_string();
+    let file_paths: Vec<String> = with_slash.iter().cloned().chain([without_slash.clone()]).collect();
+
+    let teams = codeowners::runner::teams_for_files_from_codeowners(&run_config, &file_paths)?;
+
+    let team_name = |file_path: &String| teams[file_path].as_ref().map(|team| team.name.clone());
+    // CODEOWNERS has `/app/legacy/**/**`, which matches `/app/legacy/` but not `/app/legacy`.
+    for file_path in &with_slash {
+        assert_eq!(team_name(file_path).as_deref(), Some("Valid"), "{file_path}");
+    }
+    assert_eq!(team_name(&without_slash), None);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn test_validate_files_and_for_file_read_dot_dot_after_a_symlinked_directory_as_its_parent() -> Result<(), Box<dyn Error>> {
