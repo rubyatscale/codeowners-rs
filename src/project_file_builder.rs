@@ -48,29 +48,19 @@ impl<'a> ProjectFileBuilder<'a> {
     }
 }
 
-pub(crate) fn build_project_file_without_cache(path: &PathBuf) -> ProjectFile {
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(_) => {
-            return ProjectFile {
-                path: path.clone(),
-                owner: None,
-            };
-        }
-    };
+fn owner_from_content(content: &str) -> Option<String> {
+    let mut lines = content.lines();
+    let first_line = lines.next()?;
+    let annotation_line = if first_line.starts_with("#!") { lines.next()? } else { first_line };
 
-    let first_line = content.lines().next();
-    let Some(first_line) = first_line else {
-        return ProjectFile {
-            path: path.clone(),
-            owner: None,
-        };
-    };
-
-    let owner = TEAM_REGEX
-        .captures(first_line)
+    TEAM_REGEX
+        .captures(annotation_line)
         .and_then(|cap| cap.get(1))
-        .map(|m| m.as_str().to_string());
+        .map(|m| m.as_str().to_string())
+}
+
+pub(crate) fn build_project_file_without_cache(path: &PathBuf) -> ProjectFile {
+    let owner = std::fs::read_to_string(path).ok().and_then(|content| owner_from_content(&content));
 
     ProjectFile { path: path.clone(), owner }
 }
@@ -109,5 +99,47 @@ mod tests {
             let owner = TEAM_REGEX.captures(key).and_then(|cap| cap.get(1)).map(|m| m.as_str());
             assert_eq!(owner, Some(value));
         }
+    }
+
+    #[test]
+    fn test_owner_from_content_with_shebang() {
+        assert_eq!(
+            owner_from_content("#!/usr/bin/env ruby\n# @team Foo\nputs 1\n"),
+            Some("Foo".to_string())
+        );
+        assert_eq!(
+            owner_from_content("#!/usr/bin/env node\n// @team Bar\nconsole.log(1)\n"),
+            Some("Bar".to_string())
+        );
+        assert_eq!(
+            owner_from_content("#!/usr/bin/env python3\n# @team: Core Team\n"),
+            Some("Core Team".to_string())
+        );
+        assert_eq!(owner_from_content("#!/bin/sh\n# team: Infra\n"), Some("Infra".to_string()));
+        assert_eq!(
+            owner_from_content("#!/usr/bin/env ruby\r\n# @team Foo\r\nputs 1\r\n"),
+            Some("Foo".to_string())
+        );
+    }
+
+    #[test]
+    fn test_owner_from_content_edge_cases() {
+        assert_eq!(owner_from_content(""), None);
+        assert_eq!(owner_from_content("#!/usr/bin/env ruby"), None);
+        assert_eq!(owner_from_content("#!/usr/bin/env ruby\n"), None);
+        assert_eq!(owner_from_content("#!/usr/bin/env ruby\nputs 1\n"), None);
+        assert_eq!(owner_from_content("#!/usr/bin/env ruby\n\n# @team Foo\n"), None);
+        assert_eq!(owner_from_content("# frozen_string_literal: true\n# @team Foo\n"), None);
+        assert_eq!(owner_from_content("#!/usr/bin/env ruby\n#!/usr/bin/env ruby\n# @team Foo\n"), None);
+    }
+
+    #[test]
+    fn test_build_project_file_without_cache_with_shebang() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("shebang.rb");
+        std::fs::write(&script, "#!/usr/bin/env ruby\n# @team Foo\nputs 1\n").unwrap();
+
+        let project_file = build_project_file_without_cache(&script);
+        assert_eq!(project_file.owner, Some("Foo".to_string()));
     }
 }

@@ -19,6 +19,15 @@ pub struct GlobalCache {
 
 const DEFAULT_CACHE_CAPACITY: usize = 50000;
 
+// Entries expire only when their file's mtime changes, so a cache written by another version is discarded on load.
+const CACHE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedCache<F> {
+    version: String,
+    files: F,
+}
+
 impl Caching for GlobalCache {
     fn get_file_owner(&self, path: &Path) -> Result<Option<FileOwnerCacheEntry>, Report<Error>> {
         if let Some(cache_mutex) = self.file_owner_cache.as_ref()
@@ -54,7 +63,11 @@ impl Caching for GlobalCache {
         let writer = BufWriter::new(file);
         if let Some(cache_mutex) = self.file_owner_cache.as_ref() {
             let cache = cache_mutex.lock().map_err(|_| Error::Io)?;
-            serde_json::to_writer(writer, &*cache).change_context(Error::SerdeJson)
+            let persisted = PersistedCache {
+                version: CACHE_VERSION.to_owned(),
+                files: &*cache,
+            };
+            serde_json::to_writer(writer, &persisted).change_context(Error::SerdeJson)
         } else {
             Ok(())
         }
@@ -87,9 +100,9 @@ impl GlobalCache {
 
         let file = File::open(cache_path).change_context(Error::Io)?;
         let reader = BufReader::new(file);
-        let json = serde_json::from_reader(reader);
+        let json: Result<PersistedCache<HashMap<PathBuf, FileOwnerCacheEntry>>, _> = serde_json::from_reader(reader);
         self.file_owner_cache = match json {
-            Ok(cache) => Some(Box::new(Mutex::new(cache))),
+            Ok(persisted) if persisted.version == CACHE_VERSION => Some(Box::new(Mutex::new(persisted.files))),
             _ => Some(Box::new(Mutex::new(HashMap::with_capacity(DEFAULT_CACHE_CAPACITY)))),
         };
         Ok(())
@@ -174,6 +187,35 @@ mod tests {
         let file_path = PathBuf::from("tests/fixtures/valid_project/ruby/app/models/bank_account.rb");
         let cache_entry = cache.get_file_owner(&file_path)?;
         assert_eq!(cache_entry, None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_cache_from_another_version_is_ignored() -> Result<(), Report<Error>> {
+        let temp_dir = tempdir().change_context(Error::Io)?;
+        let cache_dir = "test-codeowners-cache";
+        let file_path = PathBuf::from("tests/fixtures/valid_project/ruby/app/models/bank_account.rb");
+        let files = HashMap::from([(
+            file_path.clone(),
+            FileOwnerCacheEntry {
+                timestamp: get_file_timestamp(&file_path)?,
+                owner: Some("owner 1".to_owned()),
+            },
+        )]);
+        let unversioned = serde_json::to_string(&files).change_context(Error::SerdeJson)?;
+        let other_version = serde_json::to_string(&PersistedCache {
+            version: "0.0.0".to_owned(),
+            files: &files,
+        })
+        .change_context(Error::SerdeJson)?;
+
+        for contents in [unversioned, other_version] {
+            let cache = GlobalCache::new(temp_dir.path().to_path_buf(), cache_dir.to_owned())?;
+            fs::write(cache.get_cache_path(), contents).change_context(Error::Io)?;
+
+            let cache = GlobalCache::new(temp_dir.path().to_path_buf(), cache_dir.to_owned())?;
+            assert_eq!(cache.get_file_owner(&file_path)?, None);
+        }
         Ok(())
     }
 }
