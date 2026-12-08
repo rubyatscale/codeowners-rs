@@ -19,8 +19,7 @@ pub struct GlobalCache {
 
 const DEFAULT_CACHE_CAPACITY: usize = 50000;
 
-// Cached owners come from this version's annotation parsing, and an entry is only invalidated when its file changes, so a
-// cache written by any other version is discarded on load. That includes the unversioned format from before this field.
+// Entries expire only when their file's mtime changes, so a cache written by another version is discarded on load.
 const CACHE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(serde::Serialize, serde::Deserialize)]
