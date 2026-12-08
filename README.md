@@ -183,6 +183,13 @@ Add an annotation at the top of a file:
 ```erb
 <%# @team: Foo %>
 ```
+
+The annotation must be on the first line. If the file starts with a shebang (`#!`), put it on the second line instead:
+
+```ruby
+#!/usr/bin/env ruby
+# @team MyTeam
+```
 ### 3. Package-Based Ownership
 
 In `package.yml` (for Ruby Packwerk):
