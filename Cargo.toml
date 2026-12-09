@@ -26,6 +26,7 @@ glob = "0.3.3"
 ignore = "0.4.23"
 itertools = "0.15.0"
 lazy_static = "1.5.0"
+memchr = "2.7.4"
 # `default-features = false` drops memoize's optional `lru` dependency, which is
 # pinned to lru ^0.7 and carries RUSTSEC-2026-0253 (use-after-free in
 # `LruCache::pop()`; only fixed in lru >= 0.18.2, which memoize cannot resolve).

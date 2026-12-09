@@ -21,19 +21,7 @@ pub struct Parser {
 impl Parser {
     /// The team CODEOWNERS gives each path, in the order given.
     pub fn teams_from_files_paths(&self, file_paths: &[PathBuf]) -> Result<Vec<Option<Team>>, Box<dyn Error>> {
-        let prefixed_file_paths: Vec<String> = file_paths
-            .iter()
-            .map(|path| {
-                let file_path_str = path
-                    .to_str()
-                    .ok_or(IoError::new(std::io::ErrorKind::InvalidInput, "Invalid file path"))?;
-                Ok(if file_path_str.starts_with('/') {
-                    file_path_str.to_string()
-                } else {
-                    format!("/{}", file_path_str)
-                })
-            })
-            .collect::<Result<Vec<_>, IoError>>()?;
+        let prefixed_file_paths = prefixed_file_paths(file_paths)?;
 
         if prefixed_file_paths.is_empty() {
             return Ok(Vec::new());
@@ -54,12 +42,89 @@ impl Parser {
             .collect())
     }
 
+    /// Same answers as `teams_from_files_paths`, found in one pass over the entries on the calling thread.
+    #[allow(dead_code)] // Nothing outside the tests calls it yet.
+    pub(crate) fn teams_from_files_paths_in_one_pass(&self, file_paths: &[PathBuf]) -> Result<Vec<Option<Team>>, Box<dyn Error>> {
+        let prefixed_file_paths = prefixed_file_paths(file_paths)?;
+
+        if prefixed_file_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let codeowners_entries = parse_codeowners_entries(self.codeowners_file_path.to_string_lossy().into_owned());
+
+        let teams_by_name = teams_by_github_team_name(self.absolute_team_files_globs(), self.node_limit.clone());
+
+        Ok(team_names_by_path(&codeowners_entries, &prefixed_file_paths)
+            .into_iter()
+            .map(|team_name| team_name.and_then(|team_name| teams_by_name.get(team_name).cloned()))
+            .collect())
+    }
+
     fn absolute_team_files_globs(&self) -> Vec<String> {
         self.team_file_globs
             .iter()
             .map(|glob| format!("{}/{}", self.project_root.display(), glob))
             .collect()
     }
+}
+
+fn prefixed_file_paths(file_paths: &[PathBuf]) -> Result<Vec<String>, IoError> {
+    file_paths
+        .iter()
+        .map(|path| {
+            let file_path_str = path
+                .to_str()
+                .ok_or(IoError::new(std::io::ErrorKind::InvalidInput, "Invalid file path"))?;
+            Ok(if file_path_str.starts_with('/') {
+                file_path_str.to_string()
+            } else {
+                format!("/{}", file_path_str)
+            })
+        })
+        .collect()
+}
+
+/// Each path gets the team of its highest-priority matching entry, found in one pass over the entries.
+fn team_names_by_path<'a>(entries_by_priority: &'a [(String, String)], paths: &[String]) -> Vec<Option<&'a str>> {
+    let mut team_names = vec![None; paths.len()];
+    let mut indexes_by_path: HashMap<&str, Vec<usize>> = HashMap::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        indexes_by_path.entry(path.as_str()).or_default().push(index);
+    }
+    // Skips hashing exact patterns that no queried path could equal; that hashing would dominate one-path lookups.
+    let mut is_queried_length = vec![false; paths.iter().map(String::len).max().unwrap_or(0) + 1];
+    for path in paths {
+        is_queried_length[path.len()] = true;
+    }
+    let mut unmatched: Vec<usize> = (0..paths.len()).collect();
+
+    for (pattern, team_name) in entries_by_priority {
+        if unmatched.is_empty() {
+            break;
+        }
+        if has_glob_syntax(pattern) {
+            unmatched.retain(|&index| {
+                if team_names[index].is_none() && glob_match(pattern, &paths[index]) {
+                    team_names[index] = Some(team_name.as_str());
+                }
+                team_names[index].is_none()
+            });
+        } else if is_queried_length.get(pattern.len()).copied().unwrap_or(false) {
+            for &index in indexes_by_path.get(pattern.as_str()).into_iter().flatten() {
+                team_names[index].get_or_insert(team_name.as_str());
+            }
+        }
+    }
+    team_names
+}
+
+// On Unix, fast_glob matches a pattern without any of these only against an identical path.
+fn has_glob_syntax(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    memchr::memchr3(b'*', b'?', b'[', bytes).is_some()
+        || memchr::memchr3(b']', b'{', b'}', bytes).is_some()
+        || memchr::memchr2(b'\\', b'!', bytes).is_some()
 }
 
 #[memoize]
@@ -519,6 +584,178 @@ mod tests {
 
         assert_eq!(owner_of(crate::yaml::DEFAULT_MAX_NODES)?, Some("Payroll".to_string()));
         assert_eq!(owner_of(3)?, None, "a team file over the limit is skipped");
+        Ok(())
+    }
+
+    /// Team names from both lookups for the same CODEOWNERS file; asserts they agree.
+    fn owners_both_ways(codeowners: &str, file_paths: &[&str]) -> Result<Vec<Option<String>>, Box<dyn Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        let root = temp_dir.path();
+        fs::create_dir_all(root.join("config/teams"))?;
+        for name in ["A", "B"] {
+            fs::write(
+                root.join(format!("config/teams/{name}.yml")),
+                format!("name: {name}\ngithub:\n  team: '@{name}'\n"),
+            )?;
+        }
+        fs::write(root.join("CODEOWNERS"), codeowners)?;
+        let parser = Parser {
+            project_root: root.to_path_buf(),
+            codeowners_file_path: root.join("CODEOWNERS"),
+            team_file_globs: vec!["config/teams/**/*.yml".to_string()],
+            node_limit: NodeLimit::default(),
+        };
+        let paths: Vec<PathBuf> = file_paths.iter().map(PathBuf::from).collect();
+        team_names_both_ways(&parser, &paths)
+    }
+
+    fn team_names_both_ways(parser: &Parser, paths: &[PathBuf]) -> Result<Vec<Option<String>>, Box<dyn Error>> {
+        let names =
+            |teams: Vec<Option<Team>>| -> Vec<Option<String>> { teams.into_iter().map(|team| team.map(|team| team.name)).collect() };
+        let existing = names(parser.teams_from_files_paths(paths)?);
+        let one_pass = names(parser.teams_from_files_paths_in_one_pass(paths)?);
+        assert_eq!(one_pass, existing);
+        Ok(one_pass)
+    }
+
+    #[test]
+    fn test_one_pass_prefers_a_later_path_over_an_earlier_glob() -> Result<(), Box<dyn Error>> {
+        let codeowners = indoc! {"
+            # Team-specific owned globs
+            /app/**/** @A
+
+            # Annotations at the top of file
+            /app/a.rb @B
+        "};
+        assert_eq!(
+            owners_both_ways(codeowners, &["app/a.rb", "app/b.rb", "app/a.rb.orig"])?,
+            vec![Some("B".to_string()), Some("A".to_string()), Some("A".to_string())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_one_pass_prefers_a_later_glob_over_an_earlier_path() -> Result<(), Box<dyn Error>> {
+        let codeowners = indoc! {"
+            # Team YML ownership
+            /config/teams/a.yml @A
+            /config/teams/b.yml @A
+
+            # Team owned gems
+            /config/teams/b.* @B
+        "};
+        assert_eq!(
+            owners_both_ways(codeowners, &["config/teams/a.yml", "config/teams/b.yml"])?,
+            vec![Some("A".to_string()), Some("B".to_string())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_one_pass_prefers_the_later_of_two_identical_paths() -> Result<(), Box<dyn Error>> {
+        let codeowners = indoc! {"
+            # Owner in .codeowner
+            /app/a.rb @A
+
+            # Annotations at the top of file
+            /app/a.rb @B
+        "};
+        assert_eq!(owners_both_ways(codeowners, &["app/a.rb"])?, vec![Some("B".to_string())]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_one_pass_answers_each_copy_of_a_repeated_path() -> Result<(), Box<dyn Error>> {
+        let codeowners = indoc! {"
+            # Team-specific owned globs
+            /lib/**/** @A
+
+            # Annotations at the top of file
+            /app/a.rb @B
+        "};
+        assert_eq!(
+            owners_both_ways(codeowners, &["app/a.rb", "lib/c.rb", "app/a.rb", "lib/c.rb"])?,
+            vec![
+                Some("B".to_string()),
+                Some("A".to_string()),
+                Some("B".to_string()),
+                Some("A".to_string())
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_one_pass_matches_a_path_with_escaped_brackets() -> Result<(), Box<dyn Error>> {
+        let codeowners = indoc! {"
+            # Annotations at the top of file
+            /frontend/\\[flow\\]/a.ts @A
+        "};
+        assert_eq!(
+            owners_both_ways(codeowners, &["frontend/[flow]/a.ts", "frontend/f/a.ts"])?,
+            vec![Some("A".to_string()), None]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_one_pass_matches_paths_with_other_metacharacters() -> Result<(), Box<dyn Error>> {
+        let codeowners = indoc! {"
+            # Annotations at the top of file
+            /app/(group)/a.ts @A
+            /app/\\{x\\}/b.ts @A
+            /app/\\!c.ts @B
+            /app/\\*star.ts @B
+        "};
+        assert_eq!(
+            owners_both_ways(
+                codeowners,
+                &["app/(group)/a.ts", "app/{x}/b.ts", "app/!c.ts", "app/*star.ts", "app/xstar.ts"]
+            )?,
+            vec![
+                Some("A".to_string()),
+                Some("A".to_string()),
+                Some("B".to_string()),
+                Some("B".to_string()),
+                None
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_one_pass_matches_the_existing_lookup_on_every_valid_project_file() -> Result<(), Box<dyn Error>> {
+        fn collect(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+            for entry in fs::read_dir(dir)? {
+                let path = entry?.path();
+                let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                if path.is_dir() {
+                    out.push(PathBuf::from(format!("{}/", relative.display())));
+                    out.push(relative);
+                    collect(&path, root, out)?;
+                } else {
+                    out.push(relative);
+                }
+            }
+            Ok(())
+        }
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/valid_project");
+        let parser = Parser {
+            project_root: root.clone(),
+            codeowners_file_path: root.join(".github/CODEOWNERS"),
+            team_file_globs: vec!["config/teams/**/*.yml".to_string()],
+            node_limit: NodeLimit::default(),
+        };
+        let mut paths = Vec::new();
+        collect(&root, &root, &mut paths)?;
+        assert!(!paths.is_empty());
+        paths.push(paths[0].clone());
+
+        let names = team_names_both_ways(&parser, &paths)?;
+        assert_eq!(names.len(), paths.len());
+        assert!(names.iter().any(Option::is_some));
+        assert!(team_names_both_ways(&parser, &[])?.is_empty());
         Ok(())
     }
 

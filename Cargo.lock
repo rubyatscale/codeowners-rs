@@ -197,6 +197,7 @@ dependencies = [
  "indoc",
  "itertools",
  "lazy_static",
+ "memchr",
  "memoize",
  "path-clean",
  "predicates",
