@@ -7,9 +7,9 @@ use fast_glob::glob_match;
 use memoize::memoize;
 use rayon::prelude::*;
 use regex::Regex;
-use std::{collections::HashMap, error::Error, fs, io::Error as IoError, path::PathBuf};
+use std::{collections::HashMap, error::Error, fs, io::Error as IoError, path::PathBuf, sync::Arc};
 
-use super::file_generator::compare_lines;
+use super::{file_generator::compare_lines, shared_teams::shared_teams_by_github_team};
 
 pub struct Parser {
     pub project_root: PathBuf,
@@ -43,8 +43,7 @@ impl Parser {
     }
 
     /// Same answers as `teams_from_files_paths`, found in one pass over the entries on the calling thread.
-    #[allow(dead_code)] // Nothing outside the tests calls it yet.
-    pub(crate) fn teams_from_files_paths_in_one_pass(&self, file_paths: &[PathBuf]) -> Result<Vec<Option<Team>>, Box<dyn Error>> {
+    pub(crate) fn teams_from_files_paths_in_one_pass(&self, file_paths: &[PathBuf]) -> Result<Vec<Option<Arc<Team>>>, Box<dyn Error>> {
         let prefixed_file_paths = prefixed_file_paths(file_paths)?;
 
         if prefixed_file_paths.is_empty() {
@@ -53,7 +52,7 @@ impl Parser {
 
         let codeowners_entries = parse_codeowners_entries(self.codeowners_file_path.to_string_lossy().into_owned());
 
-        let teams_by_name = teams_by_github_team_name(self.absolute_team_files_globs(), self.node_limit.clone());
+        let teams_by_name = shared_teams_by_github_team(&self.absolute_team_files_globs(), &self.node_limit);
 
         Ok(team_names_by_path(&codeowners_entries, &prefixed_file_paths)
             .into_iter()
@@ -278,7 +277,7 @@ pub fn parse_for_team(team_name: String, codeowners_file: &str) -> Result<Vec<Te
 #[cfg(test)]
 mod tests {
 
-    use crate::common_test::tests::vecs_match;
+    use crate::common_test::tests::{TEAM_CACHE_TEST_LOCK, vecs_match};
 
     use super::*;
     use indoc::indoc;
@@ -610,10 +609,18 @@ mod tests {
     }
 
     fn team_names_both_ways(parser: &Parser, paths: &[PathBuf]) -> Result<Vec<Option<String>>, Box<dyn Error>> {
-        let names =
-            |teams: Vec<Option<Team>>| -> Vec<Option<String>> { teams.into_iter().map(|team| team.map(|team| team.name)).collect() };
-        let existing = names(parser.teams_from_files_paths(paths)?);
-        let one_pass = names(parser.teams_from_files_paths_in_one_pass(paths)?);
+        let _guard = TEAM_CACHE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let name = |team: Option<&Team>| team.map(|team| team.name.clone());
+        let existing: Vec<_> = parser
+            .teams_from_files_paths(paths)?
+            .iter()
+            .map(|team| name(team.as_ref()))
+            .collect();
+        let one_pass: Vec<_> = parser
+            .teams_from_files_paths_in_one_pass(paths)?
+            .iter()
+            .map(|team| name(team.as_deref()))
+            .collect();
         assert_eq!(one_pass, existing);
         Ok(one_pass)
     }

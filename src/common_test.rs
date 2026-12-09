@@ -24,6 +24,9 @@ pub mod tests {
         }};
     }
 
+    // The team caches are process-wide, so tests that use or clear them must not interleave.
+    pub(crate) static TEAM_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     pub const DEFAULT_CODE_OWNERSHIP_YML: &str = indoc! {"
         ---
         owned_globs:
