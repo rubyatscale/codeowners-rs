@@ -200,6 +200,31 @@ fn test_teams_for_files_from_codeowners_keeps_a_trailing_slash_in_every_form_of_
     Ok(())
 }
 
+#[test]
+fn test_validate_files_checks_a_directory_given_with_a_trailing_slash_as_its_plain_form() -> Result<(), Box<dyn Error>> {
+    let temp_dir = tempfile::tempdir()?;
+    let root = temp_dir.path();
+    fs::create_dir_all(root.join("app/legacy"))?;
+    fs::create_dir_all(root.join("config/teams"))?;
+    fs::write(root.join("config/code_ownership.yml"), "owned_globs:\n  - \"app/**\"\n")?;
+    fs::write(
+        root.join("config/teams/parent.yml"),
+        "name: Parent\ngithub:\n  team: '@org/parent'\nowned_globs:\n  - app/**\nunowned_globs:\n  - app/legacy/**\n",
+    )?;
+    fs::write(
+        root.join("config/teams/legacy.yml"),
+        "name: Legacy\ngithub:\n  team: '@org/legacy'\n",
+    )?;
+    fs::write(root.join("app/legacy/.codeowner"), "Legacy\n")?;
+    fs::write(root.join("app/legacy/a.rb"), "puts 1\n")?;
+    init_git_repo(root);
+    git_add_all_files(root);
+    codeowners(root, &["generate"])?.success();
+
+    codeowners(root, &["validate", "app/legacy/"])?.success().stdout(predicate::eq(""));
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn test_validate_files_and_for_file_read_dot_dot_after_a_symlinked_directory_as_its_parent() -> Result<(), Box<dyn Error>> {

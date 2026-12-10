@@ -71,6 +71,7 @@ pub fn teams_for_files_from_codeowners(
         &config.team_file_glob,
         config.node_limit(&run_config.project_root),
         file_paths,
+        true,
     )
     .map_err(Error::Io)?;
     Ok(res)
