@@ -15,7 +15,8 @@ pub fn relative_to_buf(root: &Path, path: &Path) -> PathBuf {
 /// The path under `project_root` that `path` names, relative to the root, or `None` if it names nothing under it. A relative
 /// `path` is relative to the root. Owners are matched against these paths, so another form of one, with a `./`, a repeated `/`,
 /// a `.` or `..` segment, or through a symlink, would miss them. `..` is resolved lexically, as for `--config-path`, so after a
-/// symlinked directory it names the link's parent.
+/// symlinked directory it names the link's parent. A trailing slash is dropped, so a CODEOWNERS lookup has to put it back for a
+/// directory to match its own `/dir/**/**` line.
 pub(crate) fn project_relative_path(project_root: &Path, path: &Path) -> Option<PathBuf> {
     // `absolute` fails only for an empty root, or a relative one with no working directory, and neither can be resolved.
     let root = std::path::absolute(project_root).ok()?.clean();

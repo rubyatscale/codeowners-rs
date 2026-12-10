@@ -4,19 +4,29 @@ use std::path::{Path, PathBuf};
 use crate::ownership::codeowners_file_parser::Parser;
 use crate::project::Team;
 
+/// With `keep_trailing_slash`, a path given as `dir/` is looked up with its slash, so it matches the directory's own `/dir/**/**`
+/// line. `validate` passes false, since it checks the answer against the owner the mappers give the path without the slash.
 pub(crate) fn teams_for_files_from_codeowners(
     project_root: &Path,
     codeowners_file_path: &Path,
     team_file_globs: &[String],
     node_limit: crate::yaml::NodeLimit,
     file_paths: &[String],
+    keep_trailing_slash: bool,
 ) -> Result<HashMap<String, Option<Team>>, String> {
     let relative_file_paths: Vec<PathBuf> = file_paths
         .iter()
-        .map(Path::new)
-        .map(|path| {
-            crate::path_utils::project_relative_path(project_root, path)
-                .unwrap_or_else(|| crate::path_utils::unplaced_path(project_root, path).to_path_buf())
+        .map(|given| {
+            let path = Path::new(given);
+            match crate::path_utils::project_relative_path(project_root, path) {
+                Some(mut relative) => {
+                    if keep_trailing_slash && given.ends_with(std::path::is_separator) {
+                        relative.as_mut_os_string().push("/");
+                    }
+                    relative
+                }
+                None => crate::path_utils::unplaced_path(project_root, path).to_path_buf(),
+            }
         })
         .collect();
 

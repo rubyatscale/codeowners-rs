@@ -188,6 +188,7 @@ impl Runner {
                     &self.config.team_file_glob,
                     self.config.node_limit(project_root),
                     &given,
+                    false,
                 ) {
                     Ok(listed) => Some(listed),
                     Err(err) => {
