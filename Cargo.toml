@@ -1,6 +1,6 @@
 [package]
 name = "codeowners"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2024"
 license = "MIT"
 
@@ -36,8 +36,8 @@ memoize = { version = "0.6.0", default-features = false }
 path-clean = "1.0.1"
 rayon = "1.10.0"
 regex = "1.11.1"
-serde = { version = "1.0.219", features = ["derive"] }
-serde_json = "1.0.143"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 # Deserialize only: `default-features = false` leaves out the serializer and YAML comment
 # capture, which we do not use.
 serde-saphyr = { version = "2.0.0", default-features = false, features = ["deserialize"] }
