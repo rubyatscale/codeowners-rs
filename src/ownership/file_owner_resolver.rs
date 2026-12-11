@@ -174,8 +174,10 @@ fn teams_cache_root(project_root: &Path) -> PathBuf {
     std::path::absolute(project_root).unwrap_or_else(|_| project_root.to_path_buf())
 }
 
-/// Drops the teams memoized by `find_file_owners`, for callers whose team files change within one process.
+/// Drops the teams memoized by `find_file_owners` and those shared by `shared_teams_for_files_from_codeowners`, for
+/// callers whose team files change within one process.
 pub fn clear_team_cache() {
+    super::shared_teams::clear();
     let mut cache = team_cache();
     cache.generation += 1;
     cache.loaded.clear();
@@ -384,7 +386,7 @@ fn source_priority(source: &Source) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::Team;
+    use crate::{common_test::tests::TEAM_CACHE_TEST_LOCK, project::Team};
     use std::collections::HashMap;
     use tempfile::tempdir;
 
@@ -693,9 +695,6 @@ mod tests {
         assert_eq!(teams_cache_root(Path::new(".")), cwd.join("."));
         assert_eq!(teams_cache_root(&cwd), cwd);
     }
-
-    // The team cache is process-wide, so tests that clear it must not interleave.
-    static TEAM_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn test_find_file_owners_reuses_loaded_teams_until_cleared() {

@@ -16,6 +16,7 @@ mod file_generator;
 mod file_owner_finder;
 pub mod file_owner_resolver;
 pub(crate) mod mapper;
+pub(crate) mod shared_teams;
 mod validator;
 
 use crate::{

@@ -329,7 +329,7 @@ Exit status is non-zero on errors.
 Import public APIs from `codeowners::runner::*`.
 
 ```rust
-use codeowners::runner::{RunConfig, for_file, teams_for_files_from_codeowners};
+use codeowners::runner::{RunConfig, for_file, shared_teams_for_files_from_codeowners, teams_for_files_from_codeowners};
 
 fn main() {
     let run_config = RunConfig {
@@ -352,6 +352,12 @@ fn main() {
         "config/teams/payroll.yml".to_string(),
     ];
     match teams_for_files_from_codeowners(&run_config, &files) {
+        Ok(map) => println!("{:?}", map),
+        Err(e) => eprintln!("error: {}", e),
+    }
+
+    // The same lookup, where files with one owner share one `Arc<Team>`; it doesn't use rayon
+    match shared_teams_for_files_from_codeowners(&run_config, &files) {
         Ok(map) => println!("{:?}", map),
         Err(e) => eprintln!("error: {}", e),
     }

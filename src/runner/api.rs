@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::project::Team;
 use crate::{ownership::FileOwner, runner::config_from_run_config};
@@ -72,6 +73,26 @@ pub fn teams_for_files_from_codeowners(
         config.node_limit(&run_config.project_root),
         file_paths,
         true,
+    )
+    .map_err(Error::Io)?;
+    Ok(res)
+}
+
+// Like `teams_for_files_from_codeowners`, including its handling of a trailing slash, but files with one owner share one
+// `Arc<Team>` and the lookup doesn't use rayon.
+// Teams are loaded once per process; call `clear_team_cache` after editing team files.
+pub fn shared_teams_for_files_from_codeowners(
+    run_config: &RunConfig,
+    file_paths: &[String],
+) -> Result<HashMap<String, Option<Arc<Team>>>, Report<Error>> {
+    let config = config_from_run_config(run_config)?;
+    let codeowners_file_path = super::resolve_codeowners_file_path(run_config, &config);
+    let res = crate::ownership::codeowners_query::shared_teams_for_files_from_codeowners(
+        &run_config.project_root,
+        &codeowners_file_path,
+        &config.team_file_glob,
+        config.node_limit(&run_config.project_root),
+        file_paths,
     )
     .map_err(Error::Io)?;
     Ok(res)
